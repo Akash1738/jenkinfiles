@@ -1,0 +1,86 @@
+pipeline {
+  agent any
+
+  tools {
+    jdk 'jdk17'
+    nodejs 'node16'
+  }
+
+  environment {
+    SCANNER_HOME = tool 'mysonar'
+  }
+
+  stages {
+    stage('Clean') { steps { cleanWs() } }
+
+    stage('Checkout') {
+      steps { git url: 'https://github.com/devops0014/Zomato-Project.git', branch: 'main' }
+    }
+
+    stage('SonarQube') {
+      steps {
+        withSonarQubeEnv('mysonar') {
+          sh """
+            ${SCANNER_HOME}/bin/sonar-scanner \
+              -Dsonar.projectKey=zomato \
+              -Dsonar.projectName=zomato \
+              -Dsonar.sources=.
+          """
+        }
+      }
+    }
+
+    stage('Quality Gate') {
+      steps {
+        timeout(time: 10, unit: 'MINUTES') {
+          waitForQualityGate abortPipeline: true
+        }
+      }
+    }
+
+    stage('Install deps') { steps { sh 'npm install' } }
+
+    stage('OWASP') {
+      steps {
+        dependencyCheck additionalArguments: '--scan ./ --disableYarnAudit --disableNodeAudit',
+                        odcInstallation: 'DP-Check'
+        dependencyCheckPublisher pattern: '**/dependency-check-report.xml'
+      }
+    }
+
+    stage('Trivy FS') {
+      steps {
+        sh 'trivy fs . > trivyfs.txt || true'
+        archiveArtifacts artifacts: 'trivyfs.txt', onlyIfSuccessful: false
+      }
+    }
+
+    stage('Docker build') { steps { sh 'docker build -t image1 .' } }
+
+    stage('Tag & push') {
+      steps {
+        script {
+          withDockerRegistry(credentialsId: 'docker-password', url: '') {
+            sh '''
+              docker tag image1 shaikmustafa/mydockerproject:myzomatoimage
+              docker push shaikmustafa/mydockerproject:myzomatoimage
+            '''
+          }
+        }
+      }
+    }
+
+    stage('Trivy image') {
+      steps { sh 'trivy image shaikmustafa/mydockerproject:myzomatoimage || true' }
+    }
+
+    stage('Run container') {
+      steps {
+        sh '''
+          docker rm -f cont1 || true
+          docker run -d --name cont1 -p 3000:3000 shaikmustafa/mydockerproject:myzomatoimage
+        '''
+      }
+    }
+  }
+}
